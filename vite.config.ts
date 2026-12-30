@@ -1,0 +1,5 @@
+import { defineConfig } from 'vite';
+export default defineConfig({
+  base: '/ashen-front-fps/',
+  build: { target: 'es2020', chunkSizeWarningLimit: 2000 },
+});
