@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { FEEL, type Material } from './feel';
 import { buildMap, type Box, type MapData } from './map';
-import { buildSoldier, animateSoldier, type SoldierRig, type Team } from './soldier';
+import { buildSoldier, updateSoldierRig, loadSoldierModels, attachPendingModels, type SoldierRig, type Team } from './soldier';
 import { buildViewModel, type ViewModel, type WeaponId } from './viewmodel';
 import { WEAPONS, LOADOUT, type WeaponDef } from './weapons';
 import { AudioSys } from './audio';
@@ -165,6 +165,7 @@ export class Game {
     this.bindInput();
     this.resetWeapons();
     this.spawnSoldiers();
+    loadSoldierModels().then(() => attachPendingModels(this.soldiers.map(s => s.rig))).catch(e => console.error('soldier models', e));
     this.lastFrame = performance.now();
     requestAnimationFrame(() => this.frame());
   }
@@ -1235,12 +1236,13 @@ export class Game {
       const r = s.rig;
       r.root.position.set(s.pos.x, s.pos.y, s.pos.z);
       r.root.rotation.y = s.yaw;
-      const pose = !s.alive ? 'dead' : s.crouch ? 'crouch' : s.moving ? (s.goal ? 'run' : 'walk') : 'idle';
-      animateSoldier(r, pose, s.animT, s.pitch, s.alive ? -1 : s.deathT, s.hitT, s.crouch && s.alive);
+      updateSoldierRig(r, {
+        alive: s.alive, crouch: s.crouch, moving: s.moving, running: !!s.goal || s.state !== 'fight',
+        sprinting: false, aiming: s.state === 'fight', hitT: s.hitT, deathT: s.deathT, speed: 0,
+      }, dt);
       r.root.rotation.y = s.yaw;
       if (!s.alive && s.deathT > 4.2) r.root.visible = false;
     }
-    void dt;
   }
 
   updateEffects(dt: number) {

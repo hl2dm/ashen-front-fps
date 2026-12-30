@@ -1,20 +1,55 @@
-// 低面數士兵模型（程序化建模）：德式鋼盔敵軍、盟軍 M1 鋼盔友軍。
+// 士兵：Blender 製作的寫實綁骨架模型（soldier_axis.glb / soldier_allies.glb），以 AnimationMixer 驅動動作。
 import * as THREE from 'three';
-import * as T from './textures';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as skeletonClone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 export type Team = 'allies' | 'axis';
+export type ClipName = 'idle' | 'walk' | 'run' | 'sprint' | 'crouch_idle' | 'crouch_walk' | 'hit' | 'death';
 
 export interface SoldierRig {
   root: THREE.Group;
-  hips: THREE.Group;
-  torso: THREE.Group;
-  head: THREE.Group;
-  legL: THREE.Group; legR: THREE.Group;
-  shinL: THREE.Group; shinR: THREE.Group;
-  armL: THREE.Group; armR: THREE.Group;
-  foreL: THREE.Group; foreR: THREE.Group;
-  gun: THREE.Group;
-  mats: THREE.Material[];
+  model: THREE.Object3D | null;
+  mixer: THREE.AnimationMixer | null;
+  actions: Partial<Record<ClipName, THREE.AnimationAction>>;
+  current: ClipName | null;
+  blob: THREE.Mesh;
+  fireT: number;      // 開火後座剩餘時間
+  deathStarted: boolean;
+  wasAlive: boolean;
+  team: Team;
+}
+
+const sources: Partial<Record<Team, { scene: THREE.Group; clips: THREE.AnimationClip[] }>> = {};
+let loadPromise: Promise<void> | null = null;
+
+export function loadSoldierModels(): Promise<void> {
+  if (loadPromise) return loadPromise;
+  const loader = new GLTFLoader();
+  const base = import.meta.env.BASE_URL;
+  const one = (team: Team) => new Promise<void>((resolve, reject) => {
+    loader.load(`${base}models/soldier_${team}.glb`, (g) => {
+      g.scene.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) {
+          m.frustumCulled = false;
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mm of mats) {
+            const sm = mm as THREE.MeshStandardMaterial;
+            if (sm.isMeshStandardMaterial) {
+              // 復古低解析質感：降低金屬反射，保留貼圖細節
+              sm.metalness = Math.min(sm.metalness, 0.35);
+              sm.roughness = Math.max(sm.roughness, 0.6);
+              sm.envMapIntensity = 0.4;
+            }
+          }
+        }
+      });
+      sources[team] = { scene: g.scene, clips: g.animations };
+      resolve();
+    }, undefined, reject);
+  });
+  loadPromise = Promise.all([one('axis'), one('allies')]).then(() => undefined);
+  return loadPromise;
 }
 
 let _blob: THREE.Material | null = null;
@@ -37,207 +72,88 @@ function blobMat() {
   }
   return _blob;
 }
-const cache = new Map<string, THREE.Material>();
-function lam(key: string, make: () => THREE.Material) {
-  if (!cache.has(key)) cache.set(key, make());
-  return cache.get(key)!;
-}
 
-function part(geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) {
-  const m = new THREE.Mesh(geo, mat);
-  m.position.set(x, y, z);
-  return m;
-}
-
-export function buildSoldier(team: Team, variant = 0): SoldierRig {
-  const axis = team === 'axis';
-  const uni = axis
-    ? lam('uniA' + (variant % 2), () => new THREE.MeshLambertMaterial({ map: T.clothTexture(40 + variant, variant % 2 ? [84, 92, 82] : [74, 82, 74]) }))
-    : lam('uniB' + (variant % 2), () => new THREE.MeshLambertMaterial({ map: T.camoTexture(60 + variant, [[116, 106, 74], [86, 78, 54], [74, 82, 56]]) }));
-  const collarM = axis
-    ? lam('colA', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(48, [46, 54, 48]) }))
-    : lam('colB', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(49, [96, 88, 62]) }));
-  const pants = axis
-    ? lam('pantsA', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(65, [70, 76, 68]) }))
-    : lam('pantsB', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(66, [88, 80, 56]) }));
-  const gaiters = lam('gaiters', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(67, [104, 98, 76]) }));
-  const helm = axis
-    ? lam('helmA', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(70, [62, 68, 60]) }))
-    : lam('helmB', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(71, [76, 82, 56]) }));
-  const leather = lam('leather', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(72, [38, 30, 22]) }));
-  const canvas = lam('canvas', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(75, [104, 96, 72]) }));
-  const canister = lam('canister', () => new THREE.MeshLambertMaterial({ map: T.metalTexture(76, [66, 74, 62]) }));
-  const buckle = lam('buckle', () => new THREE.MeshLambertMaterial({ color: 0x9c9478 }));
-  const boots = lam('boots', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(73, [28, 24, 20]) }));
-  const skin = lam('skin', () => new THREE.MeshLambertMaterial({ map: T.skinTexture() }));
-  const face = lam('face' + variant, () => new THREE.MeshLambertMaterial({ map: T.faceTexture(80 + variant) }));
-  const gunM = lam('gunM', () => new THREE.MeshLambertMaterial({ map: T.gunMetalTexture() }));
-  const gunW = lam('gunW', () => new THREE.MeshLambertMaterial({ map: T.gunWoodTexture() }));
-
+export function buildSoldier(team: Team, _variant = 0): SoldierRig {
   const root = new THREE.Group();
-  // 明顯的落地軟陰影，消除飄浮感
   const blob = new THREE.Mesh(new THREE.CircleGeometry(0.64, 16), blobMat());
   blob.rotation.x = -Math.PI / 2; blob.position.y = 0.03; blob.scale.set(1.0, 1.2, 1); root.add(blob);
-
-  const hips = new THREE.Group(); hips.position.y = 0.92; root.add(hips);
-  const torso = new THREE.Group(); hips.add(torso);
-
-  // 軀幹（微倒梯形，軍服下擺）
-  const chest = part(new THREE.CylinderGeometry(0.24, 0.20, 0.58, 8), uni, 0, 0.33, 0);
-  chest.scale.z = 0.65; chest.rotation.y = Math.PI / 8;
-  torso.add(chest);
-  // 軍服下擺
-  const skirtTunic = part(new THREE.CylinderGeometry(0.21, 0.225, 0.16, 8), uni, 0, 0.0, 0);
-  skirtTunic.scale.z = 0.66; skirtTunic.rotation.y = Math.PI / 8;
-  torso.add(skirtTunic);
-  const pelvis = part(new THREE.BoxGeometry(0.36, 0.18, 0.23), pants, 0, -0.05, 0);
-  hips.add(pelvis);
-
-  // 腰帶、帶扣、前後裝備
-  torso.add(part(new THREE.BoxGeometry(0.45, 0.068, 0.29), leather, 0, 0.06, 0));
-  torso.add(part(new THREE.BoxGeometry(0.065, 0.058, 0.03), buckle, 0, 0.06, 0.148));
-  // 前方彈匣袋
-  torso.add(part(new THREE.BoxGeometry(0.11, 0.11, 0.065), leather, -0.14, 0.09, 0.15));
-  torso.add(part(new THREE.BoxGeometry(0.11, 0.11, 0.065), leather, 0.14, 0.09, 0.15));
-
-  // 前後 Y 字背帶（正面與背面皆有細節）
-  const strap = lam('strap', () => new THREE.MeshLambertMaterial({ map: T.clothTexture(74, [44, 36, 26]) }));
-  for (const sx of [-1, 1]) {
-    const sf = part(new THREE.BoxGeometry(0.044, 0.52, 0.02), strap, sx * 0.11, 0.35, 0.148);
-    sf.rotation.z = sx * 0.08; torso.add(sf);
-    const sb = part(new THREE.BoxGeometry(0.044, 0.38, 0.02), strap, sx * 0.09, 0.42, -0.148);
-    sb.rotation.z = -sx * 0.22; torso.add(sb);
-  }
-  torso.add(part(new THREE.BoxGeometry(0.048, 0.24, 0.02), strap, 0, 0.18, -0.148));
-
-  if (axis) {
-    // 德軍背面經典裝備：圓筒防毒面具罐 + 麵包袋 + 水壺
-    const gm = part(new THREE.CylinderGeometry(0.058, 0.058, 0.28, 9), canister, -0.02, 0.12, -0.19);
-    gm.rotation.z = Math.PI / 2 - 0.18; torso.add(gm);
-    torso.add(part(new THREE.BoxGeometry(0.20, 0.16, 0.09), canvas, 0.04, 0.01, -0.17)); // 麵包袋
-    torso.add(part(new THREE.CylinderGeometry(0.042, 0.046, 0.14, 7), leather, 0.16, 0.04, -0.15)); // 水壺
-    // 肩章
-    for (const sx of [-1, 1]) torso.add(part(new THREE.BoxGeometry(0.09, 0.02, 0.05), collarM, sx * 0.17, 0.62, 0));
-  } else {
-    // 盟軍背面裝備：帆布野戰背包 + 圓鍬 + 水壺
-    torso.add(part(new THREE.BoxGeometry(0.28, 0.34, 0.13), canvas, 0, 0.32, -0.19));
-    torso.add(part(new THREE.BoxGeometry(0.29, 0.05, 0.14), strap, 0, 0.38, -0.19));
-    torso.add(part(new THREE.BoxGeometry(0.11, 0.18, 0.03), canister, 0, 0.22, -0.26)); // 工兵鏟
-    torso.add(part(new THREE.CylinderGeometry(0.042, 0.046, 0.14, 7), canvas, -0.17, 0.04, -0.14));
-  }
-  // 深色立領
-  torso.add(part(new THREE.CylinderGeometry(0.095, 0.105, 0.08, 8), collarM, 0, 0.63, 0));
-
-  // 頭
-  const head = new THREE.Group(); head.position.y = 0.66; torso.add(head);
-  const skull = new THREE.Mesh(new THREE.SphereGeometry(0.116, 10, 8), skin);
-  skull.scale.set(0.92, 1.10, 1.0); skull.position.y = 0.12; head.add(skull);
-  const fm = face.clone(); fm.transparent = false;
-  const faceP = new THREE.Mesh(new THREE.SphereGeometry(0.120, 8, 6, Math.PI / 2 - 0.72, 1.44, 0.62, 1.35), fm);
-  faceP.scale.copy(skull.scale); faceP.position.y = 0.12; head.add(faceP);
-  head.add(part(new THREE.CylinderGeometry(0.052, 0.06, 0.08, 7), skin, 0, 0.0, 0));
-
-  if (axis) {
-    // 德軍 M35/M40 鋼盔（標誌性帽檐與護頸裙邊）
-    const dome = part(new THREE.SphereGeometry(0.15, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.56), helm, 0, 0.17, 0);
-    dome.scale.set(1.0, 0.94, 1.12); head.add(dome);
-    const brim = part(new THREE.CylinderGeometry(0.168, 0.184, 0.052, 12), helm, 0, 0.148, -0.006);
-    brim.scale.set(1.0, 1, 1.16); head.add(brim);
-    const skirt = part(new THREE.CylinderGeometry(0.148, 0.168, 0.075, 10, 1, false, Math.PI * 0.75, Math.PI * 1.5), helm, 0, 0.105, -0.025);
-    skirt.scale.set(1.02, 1, 1.12); head.add(skirt);
-  } else {
-    // 盟軍 M1 鋼盔 + 顎帶
-    const dome = part(new THREE.SphereGeometry(0.158, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.56), helm, 0, 0.165, 0);
-    dome.scale.set(1.04, 0.92, 1.14); head.add(dome);
-    const brim = part(new THREE.CylinderGeometry(0.182, 0.186, 0.024, 12), helm, 0, 0.155, 0.01);
-    brim.scale.set(1.02, 1, 1.12); head.add(brim);
-    head.add(part(new THREE.BoxGeometry(0.20, 0.016, 0.02), leather, 0, 0.05, 0.06));
-  }
-
-  // 腿（稍粗壯、德軍長筒皮靴 / 盟軍帆布綁腿+軍靴）
-  const mkLeg = (sx: number) => {
-    const leg = new THREE.Group(); leg.position.set(sx * 0.105, -0.08, 0); hips.add(leg);
-    leg.add(part(new THREE.CylinderGeometry(0.105, 0.088, 0.43, 8), pants, 0, -0.21, 0));
-    const shin = new THREE.Group(); shin.position.y = -0.42; leg.add(shin);
-    shin.add(part(new THREE.CylinderGeometry(0.085, 0.072, 0.36, 8), axis ? boots : gaiters, 0, -0.18, 0));
-    shin.add(part(new THREE.BoxGeometry(0.155, 0.105, 0.27), boots, 0, -0.37, 0.04));
-    return { leg, shin };
-  };
-  const L = mkLeg(-1), R = mkLeg(1);
-
-  // 手臂（肩寬收斂，自然貼合軀幹）
-  const mkArm = (sx: number) => {
-    const arm = new THREE.Group(); arm.position.set(sx * 0.235, 0.55, 0); torso.add(arm);
-    arm.add(part(new THREE.CylinderGeometry(0.074, 0.064, 0.30, 8), uni, 0, -0.14, 0));
-    arm.add(part(new THREE.SphereGeometry(0.082, 7, 5), uni, 0, 0, 0));
-    const fore = new THREE.Group(); fore.position.y = -0.28; arm.add(fore);
-    fore.add(part(new THREE.CylinderGeometry(0.062, 0.050, 0.27, 8), uni, 0, -0.13, 0));
-    fore.add(part(new THREE.BoxGeometry(0.082, 0.082, 0.095), skin, 0, -0.28, 0));
-    return { arm, fore };
-  };
-  const AL = mkArm(-1), AR = mkArm(1);
-
-  // 武器（更清楚的步槍/衝鋒槍剪影）
-  const gun = new THREE.Group();
-  const stock = part(new THREE.BoxGeometry(0.05, 0.095, 0.44), gunW, 0, 0, -0.10); gun.add(stock);
-  const barrel = part(new THREE.CylinderGeometry(0.013, 0.013, 0.62, 6), gunM, 0, 0.036, 0.40); barrel.rotation.x = Math.PI / 2; gun.add(barrel);
-  const handG = part(new THREE.BoxGeometry(0.055, 0.062, 0.28), gunW, 0, 0.018, 0.24); gun.add(handG);
-  const rec = part(new THREE.BoxGeometry(0.046, 0.055, 0.16), gunM, 0, 0.032, 0.06); gun.add(rec);
-  if (axis && variant % 2 === 1) {
-    // 部分德軍持 MP40 下掛彈匣
-    gun.add(part(new THREE.BoxGeometry(0.028, 0.22, 0.04), gunM, 0, -0.11, 0.22));
-  }
-  torso.add(gun);
-
-  root.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = false; } });
-  return { root, hips, torso, head, legL: L.leg, legR: R.leg, shinL: L.shin, shinR: R.shin, armL: AL.arm, armR: AR.arm, foreL: AL.fore, foreR: AR.fore, gun, mats: [] };
+  const rig: SoldierRig = { root, model: null, mixer: null, actions: {}, current: null, blob, fireT: 0, deathStarted: false, wasAlive: true, team };
+  attachModel(rig);
+  return rig;
 }
 
-export type Pose = 'idle' | 'walk' | 'run' | 'crouch' | 'dead';
+function attachModel(rig: SoldierRig) {
+  const src = sources[rig.team];
+  if (!src || rig.model) return;
+  const model = skeletonClone(src.scene);
+  // 模型面向 +Z（Blender -Y），遊戲的前方是 -Z
+  model.rotation.y = 0;
+  rig.root.add(model);
+  rig.model = model;
+  const mixer = new THREE.AnimationMixer(model);
+  rig.mixer = mixer;
+  for (const clip of src.clips) {
+    const name = clip.name.replace(/_Armature$/, '') as ClipName;
+    const a = mixer.clipAction(clip);
+    if (name === 'death' || name === 'hit') {
+      a.setLoop(THREE.LoopOnce, 1);
+      a.clampWhenFinished = true;
+    }
+    rig.actions[name] = a;
+  }
+  const idle = rig.actions.idle;
+  if (idle) { idle.play(); rig.current = 'idle'; idle.time = Math.random() * idle.getClip().duration; }
+}
 
-export function animateSoldier(r: SoldierRig, pose: Pose, t: number, aimPitch: number, deathT: number, hitT: number, crouch: boolean) {
-  r.hips.position.y = 0.92; r.hips.rotation.set(0, 0, 0);
-  r.torso.rotation.set(0, 0, 0);
-  r.root.rotation.set(0, r.root.rotation.y, 0);
-  r.root.position.y = 0;
-  const swing = pose === 'run' ? 0.85 : pose === 'walk' ? 0.55 : 0;
-  const freq = pose === 'run' ? 11 : 7.5;
-  const s = Math.sin(t * freq);
-  r.legL.rotation.x = s * swing; r.legR.rotation.x = -s * swing;
-  r.shinL.rotation.x = Math.max(0, -s) * swing * 0.9; r.shinR.rotation.x = Math.max(0, s) * swing * 0.9;
-  if (swing) r.hips.position.y = 0.92 + Math.abs(Math.cos(t * freq)) * 0.03;
+export function attachPendingModels(rigs: SoldierRig[]) {
+  for (const r of rigs) attachModel(r);
+}
 
-  // 實戰持槍側身姿態（避免僵硬直立或類 T-pose）
-  r.armR.rotation.set(-0.85 + aimPitch * 0.6, 0.08, -0.18);
-  r.foreR.rotation.set(-1.15, 0, 0);
-  r.armL.rotation.set(-1.10 + aimPitch * 0.6, -0.45, 0.42);
-  r.foreL.rotation.set(-0.75, 0.25, 0);
-  r.gun.position.set(0.08, 0.40, 0.34);
-  if (deathT < 0) {
-    r.torso.rotation.x = 0.10;
-    r.torso.rotation.y = -0.18;
-  }
-  r.gun.rotation.set(aimPitch, 0.18, 0);
-  r.head.rotation.set(aimPitch * 0.5, 0.18, 0);
+function fadeTo(rig: SoldierRig, name: ClipName, dur = 0.18, restart = false) {
+  const next = rig.actions[name];
+  if (!next) return;
+  if (rig.current === name && !restart) return;
+  const prev = rig.current ? rig.actions[rig.current] : null;
+  next.reset();
+  next.enabled = true;
+  next.setEffectiveWeight(1);
+  next.play();
+  if (prev && prev !== next) next.crossFadeFrom(prev, dur, false);
+  rig.current = name;
+}
 
-  if (crouch) {
-    r.hips.position.y = 0.62;
-    r.legL.rotation.x = -1.2; r.legR.rotation.x = -1.0;
-    r.shinL.rotation.x = 1.9; r.shinR.rotation.x = 1.8;
+export interface AnimInput {
+  alive: boolean; crouch: boolean; moving: boolean; running: boolean; sprinting: boolean;
+  aiming: boolean; hitT: number; deathT: number; speed: number;
+}
+
+export function updateSoldierRig(rig: SoldierRig, a: AnimInput, dt: number) {
+  if (!rig.mixer) { attachModel(rig); if (!rig.mixer) return; }
+  if (!a.alive) {
+    if (!rig.deathStarted) {
+      rig.deathStarted = true;
+      fadeTo(rig, 'death', 0.12, true);
+    }
+  } else {
+    if (rig.deathStarted) { rig.deathStarted = false; rig.current = null; }
+    let want: ClipName;
+    if (a.crouch) want = a.moving ? 'crouch_walk' : 'crouch_idle';
+    else if (a.moving) want = a.sprinting ? 'sprint' : a.running ? 'run' : 'walk';
+    else want = 'idle';
+    if (a.hitT > 0.7 && rig.actions.hit && rig.current !== 'hit' && !a.crouch) {
+      fadeTo(rig, 'hit', 0.06, true);
+    } else if (rig.current === 'hit') {
+      const h = rig.actions.hit!;
+      if (!h.isRunning() || h.time >= h.getClip().duration - 0.02) fadeTo(rig, want, 0.15);
+    } else {
+      fadeTo(rig, want, 0.18);
+    }
+    const cur = rig.current ? rig.actions[rig.current] : null;
+    if (cur) {
+      if (rig.current === 'walk') cur.timeScale = 1.0;
+      else if (rig.current === 'run') cur.timeScale = 1.05;
+    }
   }
-  if (hitT > 0) {
-    r.torso.rotation.x = -0.35 * hitT;
-    r.torso.rotation.z = 0.15 * hitT;
-  }
-  if (deathT >= 0) {
-    const k = Math.min(1, deathT / 0.7);
-    const e = 1 - (1 - k) * (1 - k);
-    r.root.rotation.x = -e * Math.PI / 2 * 0.96;
-    r.root.position.y = e * 0.12;
-    r.armR.rotation.set(-0.4, 0.6, 0.3); r.armL.rotation.set(-0.3, -0.8, -0.4);
-    r.legL.rotation.x = 0.1 * e; r.legR.rotation.x = -0.3 * e;
-    r.shinL.rotation.x = 0.3 * e;
-    r.gun.position.set(0.35, 0.2, 0.1);
-    r.head.rotation.set(0.3 * e, 0, 0);
-  }
+  rig.mixer.update(dt);
+  rig.fireT = Math.max(0, rig.fireT - dt);
 }
